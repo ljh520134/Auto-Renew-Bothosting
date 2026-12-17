@@ -302,6 +302,9 @@ def format_countdown(countdown_str: str) -> str:
 
 # 归一化日期为 YYYY/MM/DD
 def normalize_date(date_str: str) -> str:
+    m = re.match(r"(\d{4})年(\d{1,2})月(\d{1,2})日", date_str)
+    if m:
+        return f"{m.group(1)}/{int(m.group(2)):02d}/{int(m.group(3)):02d}"
     parts = date_str.split('/')
     if len(parts) == 3:
         if len(parts[2]) == 4:   # MM/DD/YYYY
@@ -313,9 +316,21 @@ def normalize_date(date_str: str) -> str:
 DATE_RE = r"(\d{4}/\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}/\d{4})"
 
 # 获取过期日期
-DATE_RE = r"(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2})"
+DATE_RE = r"(\d{4}年\d{1,2}月\d{1,2}日|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2})"
+def find_countdown(text: str):
+    # English: "Renew in HH:MM:SS" / "Renewal cooldown HH:MM:SS"
+    # Chinese: "HH:MM:SS 后可续期"
+    if not text:
+        return None
+    m = re.search(r"(?:(?:Renew in|Renewal cooldown)\s+(\d{1,2}:\d{2}:\d{2})|(\d{1,2}:\d{2}:\d{2})\s*后可续期)", text, re.I)
+    if m:
+        return m.group(1) or m.group(2)
+    return None
+
 def extract_expiry_date(page_source: str) -> str:
     patterns = [
+        DATE_RE + r"\s*到期",                  # 面板中文: 2026年12月21日 到期
+        r"到期\s*[:：]?\s*" + DATE_RE,          # 面板中文: 到期 2026年12月21日
         r"[Ee]xpires\s*[:\-]?\s*" + DATE_RE,   # 优先匹配包含 "Expires" 的
         DATE_RE,                                # 兜底匹配
     ]
@@ -437,6 +452,8 @@ def main():
         possible_selectors = [
             'type:button("Renew free plan")',
             'button:contains("Renew free plan")',
+            'button:contains("后可续期")',
+            'button:contains("续期")',
             '[class*="btn btn-primary btn-sm"]',
         ]
 
@@ -444,13 +461,13 @@ def main():
             try:
                 if sb.is_element_visible(selector):
                     button_text = sb.get_text(selector)
-                    # "Renew in HH:MM:SS" / "Renewal cooldown HH:MM:SS" 都表示冷却中, 时间为距可续期的剩余时长
-                    match = re.search(r"(?:Renew in|Renewal cooldown)\s+(\d{1,2}:\d{2}:\d{2})", button_text, re.I)
-                    if match:
-                        countdown_text = match.group(1)
+                    # "Renew in HH:MM:SS" / "Renewal cooldown HH:MM:SS" / "HH:MM:SS 后可续期" 都表示冷却中
+                    cd = find_countdown(button_text)
+                    if cd:
+                        countdown_text = cd
                         print(f"⏳ 续期冷却中, 未到续期时间: '{button_text}'")
                         break
-                    elif "Renew" in button_text:
+                    elif "Renew" in button_text or ("续期" in button_text and "后可续期" not in button_text):
                         outer_renew_selector = selector
                         print(f"✅ 续期按钮可用: '{button_text}'")
                         break
@@ -515,9 +532,8 @@ def main():
             except Exception:
                 new_page_text = sb.get_page_source()
             new_expiry = get_expiry_from_dom(sb) or extract_expiry_date(new_page_text)
-            new_match = re.search(r"(?:Renewal cooldown|Renew in)\s+(\d{1,2}:\d{2}:\d{2})", new_page_text)
-            if new_match:
-                new_countdown = new_match.group(1)
+            new_countdown = find_countdown(new_page_text)
+            if new_countdown:
                 print(f"✅ 续期成功！新的倒计时: {new_countdown}")
                 if new_expiry:
                     print(f"📅 新的到期日期: {new_expiry}")
